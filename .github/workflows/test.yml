@@ -1,0 +1,22 @@
+name: Test
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test all day crates
+        shell: bash
+        run: |
+          status=0
+          for day in day[0-9][0-9]/; do
+            echo "::group::Test ${day%/}"
+            cargo test --manifest-path "${day}Cargo.toml" || status=1
+            echo "::endgroup::"
+          done
+          exit "$status"
