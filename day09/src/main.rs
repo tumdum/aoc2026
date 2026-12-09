@@ -31,7 +31,6 @@ const CONN: LazyLock<HashMap<char, [P; 2]>> = LazyLock::new(|| {
 });
 fn parse(stdin: impl BufRead) -> Vec<Vec<char>> {
     let lines: Result<Vec<String>, _> = stdin.lines().collect();
-    dbg!(&lines);
     let lines: Vec<Vec<char>> = lines
         .unwrap()
         .into_iter()
@@ -41,9 +40,7 @@ fn parse(stdin: impl BufRead) -> Vec<Vec<char>> {
 }
 
 fn tile_cost(t: char, (x, y): P) -> usize {
-    let tc = COST[&t];
-
-    tc * (1 + y as usize + x as usize * 1000)
+    COST[&t] * (1 + y as usize + x as usize * 1000)
 }
 
 fn cost(m: &[Vec<char>]) -> usize {
@@ -103,7 +100,7 @@ fn is_ok(m: &[Vec<char>], (x, y): P, c: char) -> bool {
     //     offsets
     // );
     let mut ok = 0;
-    'out: for (dx, dy) in offsets {
+    for (dx, dy) in offsets {
         let (cx, cy) = (x + dx, y + dy);
         // println!("\ttrying ({cx},{cy})");
         if cx < 0 || cy < 0 || cx >= w as i64 || cy >= h as i64 {
@@ -213,81 +210,169 @@ fn all_unsolved_subsets(m: &[Vec<char>]) -> Vec<HashSet<P>> {
 }
 
 fn main() {
-    let m = parse(BufReader::new(stdin()));
-
-    print(&m);
-
-    let mut current = m.clone();
-
-    let mut cnt = 0;
-    loop {
-        cnt += 1;
-        if let Some(next) = one_step(&current) {
-            current = next;
-            if cnt % 1000 == 0 {
-                println!("step {cnt}");
-            }
-            // print(&current);
-        } else {
-            break;
-        }
+    let mut m = parse(BufReader::new(stdin()));
+    while let Some(next) = one_step(&m) {
+        m = next;
     }
+    println!("Part 1: {}", cost(&m));
 
-    print(&current);
-    let size: usize = current
-        .iter()
-        .map(|l| l.iter().filter(|c| **c == '.').count())
-        .sum();
-    println!("{} (unsolved: {size})", cost(&current));
+    let solution = repair(m).unwrap();
+    println!("Part 2: {}", cost(&solution));
+}
 
-    let unsolved = all_unsolved_subsets(&current);
-    let mut unsolved: Vec<_> = unsolved.iter().cloned().collect();
-    unsolved.sort_unstable_by_key(|s| s.len());
-    println!("unsolved sizes: {unsolved:?}");
+fn repair(m: Vec<Vec<char>>) -> Option<Vec<Vec<char>>> {
+    let mut regions = all_unsolved_subsets(&m);
+    regions.sort_by_key(|r| r.len());
+    let regions: Vec<Vec<P>> = regions
+        .into_iter()
+        .map(|region| {
+            let mut points: Vec<_> = region.into_iter().collect();
+            points.sort_unstable_by_key(|&(x, y)| (y, x));
+            points
+        })
+        .collect();
+    let trace_count = m.iter().flatten().filter(|&&c| c != '#').count();
+    find_solution(m, &regions, trace_count)
+}
 
-    let problems = unsolved.len();
-    for (i, points) in unsolved.into_iter().enumerate() {
-        println!("{i:4}/{problems:4} problem size: {}", points.len());
-        let solutions_i: HashSet<Vec<Vec<char>>> =
-            find_solutions(&current, &points).into_iter().collect();
-        println!("{i:4}/{problems:4} solutions: {}", solutions_i.len());
+fn find_solution(
+    mut m: Vec<Vec<char>>,
+    regions: &[Vec<P>],
+    trace_count: usize,
+) -> Option<Vec<Vec<char>>> {
+    loop {
+        let mut changed = false;
+        let mut branch = None;
+        for points in regions {
+            let (x, y) = points[0];
+            if m[y as usize][x as usize] != '.' {
+                continue;
+            }
+            let mut repairs = vec![];
+            find_solutions(&mut m, points, 0, trace_count, &mut repairs);
+            match repairs.len() {
+                0 => return None,
+                1 => {
+                    apply_repair(&mut m, points, &repairs[0]);
+                    changed = true;
+                }
+                _ if branch.is_none() => branch = Some((points, repairs)),
+                _ => {}
+            }
+        }
+
+        if changed {
+            continue;
+        }
+        if let Some((points, repairs)) = branch {
+            for repair in repairs {
+                let mut next = m.clone();
+                apply_repair(&mut next, points, &repair);
+                if let Some(solution) = find_solution(next, regions, trace_count) {
+                    return Some(solution);
+                }
+            }
+            return None;
+        }
+        return (find_loops(&m).len() == 1).then_some(m);
     }
 }
 
-fn find_solutions(m: &[Vec<char>], points: &HashSet<P>) -> Vec<Vec<Vec<char>>> {
-    let mut ret = vec![];
-    // if points.is_empty() {
-    //     println!("solution:");
-    //     print(m);
-    //     return;
-    // }
-    let p = points.iter().next().cloned().unwrap();
-    for cand in possible(m, p) {
-        let mut new = m.to_vec();
-        new[p.1 as usize][p.0 as usize] = cand;
-        let mut new_points = points.clone();
-        new_points.remove(&p);
-        if new_points.is_empty() {
-            ret.push(new);
-        } else {
-            if let Some(simplified) = one_step(&new) {
-                let new_points: HashSet<P> = new_points
-                    .into_iter()
-                    .filter(|(x, y)| simplified[*y as usize][*x as usize] == '.')
-                    .collect();
-                if new_points.is_empty() {
-                    ret.push(simplified);
-                } else {
-                    let sub = find_solutions(&simplified, &new_points);
-                    ret.extend_from_slice(&sub);
-                }
-            } else {
-                let sub = find_solutions(&new, &new_points);
-                ret.extend_from_slice(&sub);
+fn apply_repair(m: &mut [Vec<char>], points: &[P], repair: &[char]) {
+    for (&(x, y), &c) in points.iter().zip(repair) {
+        m[y as usize][x as usize] = c;
+    }
+}
+
+fn find_solutions(
+    m: &mut [Vec<char>],
+    points: &[P],
+    i: usize,
+    trace_count: usize,
+    repairs: &mut Vec<Vec<char>>,
+) {
+    if i == points.len() {
+        repairs.push(
+            points
+                .iter()
+                .map(|&(x, y)| m[y as usize][x as usize])
+                .collect(),
+        );
+        return;
+    }
+    let (x, y) = points[i];
+    for c in possible(m, (x, y)) {
+        m[y as usize][x as usize] = c;
+        if !closes_short_loop(m, (x, y), trace_count) {
+            find_solutions(m, points, i + 1, trace_count, repairs);
+        }
+        m[y as usize][x as usize] = '.';
+    }
+}
+
+fn closes_short_loop(m: &[Vec<char>], start: P, trace_count: usize) -> bool {
+    let (x, y) = start;
+    if CONN[&m[y as usize][x as usize]]
+        .iter()
+        .any(|(dx, dy)| m[(y + dy) as usize][(x + dx) as usize] == '.')
+    {
+        return false;
+    }
+    let (path, partial) = grow_loop(m, start);
+    !partial && path.len() < trace_count
+}
+
+fn find_loops(m: &[Vec<char>]) -> Vec<(HashSet<P>, bool)> {
+    let mut ret: Vec<(HashSet<P>, bool)> = vec![];
+    let (w, h) = (m[0].len(), m.len());
+
+    for y in 0..h {
+        for x in 0..w {
+            let p = (x as i64, y as i64);
+            let t = m[y as usize][x as usize];
+            if t != '.' && t != '#' && ret.iter().all(|(s, _)| !s.contains(&p)) {
+                let (l, partial) = grow_loop(m, p);
+                ret.push((l, partial));
             }
         }
     }
     ret
+}
+
+fn grow_loop(m: &[Vec<char>], start: P) -> (HashSet<P>, bool) {
+    let mut curr: HashSet<P> = Default::default();
+    let mut partial = false;
+    let mut todo = vec![start];
+    while let Some((x, y)) = todo.pop() {
+        if !curr.insert((x, y)) {
+            continue;
+        }
+        for (dx, dy) in CONN[&m[y as usize][x as usize]] {
+            let (nx, ny) = (x + dx, y + dy);
+            if m[ny as usize][nx as usize] == '.' {
+                partial = true;
+            } else {
+                todo.push((nx, ny));
+            }
+        }
+    }
+
+    (curr, partial)
+}
+
+#[test]
+fn test_repair() {
+    let mut m = parse(include_bytes!("../test.txt").as_slice());
+    while let Some(next) = one_step(&m) {
+        m = next;
+    }
+    assert_eq!(662985, cost(&repair(m).unwrap()));
+}
+
+#[test]
+fn test_reject_disconnected_loops() {
+    let m = parse(&b"F7F7\nLJLJ"[..]);
+    assert!(repair(m).is_none());
 }
 
 #[test]
@@ -322,6 +407,7 @@ LJLJL----J"#;
     assert_eq!(1853455, cost(&m));
 }
 
+#[cfg(test)]
 fn print(m: &[Vec<char>]) {
     let (w, h) = (m[0].len(), m.len());
 
@@ -383,4 +469,19 @@ LJLJL----J"#;
         .collect();
     let expecetd: HashSet<usize> = [23, 9].into_iter().collect();
     assert_eq!(expecetd, sizes);
+}
+#[test]
+fn test_find_loops() {
+    let input = r#"F-7#F7
+L7|FJ|
+FJLJFJ
+L7F7L7
+FJ|L7|
+L-J#LJ"#;
+    let m = parse(BufReader::new(input.as_bytes()));
+    let (l, partial) = grow_loop(&m, (0, 0));
+    assert!(!partial);
+    assert_eq!(6 * 6 - 2, l.len());
+    let loops = find_loops(&m);
+    assert_eq!(1, loops.len());
 }
