@@ -3,5 +3,3 @@ name = "day10"
 version = "0.1.0"
 edition = "2024"
 
-[dependencies]
-smallvec = "1.16.6"
